@@ -10,6 +10,7 @@ if [[ -f ".env" ]]; then
 fi
 
 PROJECT_ID="${PROJECT_ID:?Set PROJECT_ID in .env or environment}"
+REGION="${REGION:-us-central1}"
 BQ_DATASET="${BQ_DATASET:-auraretail_ds}"
 BQ_LOCATION="${BQ_LOCATION:-US}"
 GCS_SIGNALS_BUCKET="${GCS_SIGNALS_BUCKET:?Set GCS_SIGNALS_BUCKET in .env}"
@@ -17,12 +18,20 @@ BQ_CONNECTION_ID="${BQ_CONNECTION_ID:-auraretail-gcs-conn}"
 ENRICHMENT_SA_NAME="${ENRICHMENT_SA_NAME:-auraretail-kc-enrichment-sa}"
 ENRICHMENT_SA_EMAIL="${ENRICHMENT_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 
-echo "==> Step 1: Generating real unstructured policy PDFs..."
-python3 knowledge_signals/generate_policy_pdfs.py
+if [[ -f "knowledge_signals/generate_policy_pdfs.py" ]]; then
+  echo "==> Step 1: Generating unstructured policy PDFs..."
+  python3 knowledge_signals/generate_policy_pdfs.py
+else
+  echo "==> Step 1: Skipping PDF generation (knowledge_signals/generate_policy_pdfs.py not present; using Markdown policy signals)."
+fi
 
-echo "==> Step 2: Rendering Knowledge Studio JSONL evaluation set..."
-sed -e "s/{{PROJECT_ID}}/${PROJECT_ID}/g" -e "s/{{BQ_DATASET}}/${BQ_DATASET}/g" \
-  eval/enrichment_eval_set.template.jsonl > eval/enrichment_eval_set.jsonl
+if [[ -f "eval/enrichment_eval_set.template.jsonl" ]]; then
+  echo "==> Step 2: Rendering Knowledge Studio JSONL evaluation set..."
+  sed -e "s/{{PROJECT_ID}}/${PROJECT_ID}/g" -e "s/{{BQ_DATASET}}/${BQ_DATASET}/g" \
+    eval/enrichment_eval_set.template.jsonl > eval/enrichment_eval_set.jsonl
+else
+  echo "==> Step 2: Skipping evaluation JSONL rendering (eval/enrichment_eval_set.template.jsonl not present)."
+fi
 
 echo "==> Step 3: Creating Cloud Storage bucket gs://${GCS_SIGNALS_BUCKET} (${BQ_LOCATION})..."
 gcloud storage buckets create "gs://${GCS_SIGNALS_BUCKET}" \
@@ -30,10 +39,14 @@ gcloud storage buckets create "gs://${GCS_SIGNALS_BUCKET}" \
   --location="${BQ_LOCATION}" \
   --uniform-bucket-level-access 2>/dev/null || echo "    Bucket already exists; continuing."
 
-echo "==> Step 4: Uploading unstructured PDFs, Markdown docs, and Evaluation JSONL..."
-gcloud storage cp knowledge_signals/generated_pdfs/*.pdf "gs://${GCS_SIGNALS_BUCKET}/policies/pdf/"
+echo "==> Step 4: Uploading unstructured policy signals..."
+if compgen -G "knowledge_signals/generated_pdfs/*.pdf" >/dev/null; then
+  gcloud storage cp knowledge_signals/generated_pdfs/*.pdf "gs://${GCS_SIGNALS_BUCKET}/policies/pdf/"
+fi
 gcloud storage cp knowledge_signals/*.md "gs://${GCS_SIGNALS_BUCKET}/policies/markdown/"
-gcloud storage cp eval/enrichment_eval_set.jsonl "gs://${GCS_SIGNALS_BUCKET}/eval/enrichment_eval_set.jsonl"
+if [[ -f "eval/enrichment_eval_set.jsonl" ]]; then
+  gcloud storage cp eval/enrichment_eval_set.jsonl "gs://${GCS_SIGNALS_BUCKET}/eval/enrichment_eval_set.jsonl"
+fi
 
 echo "==> Step 5: Granting Execution SA read access on gs://${GCS_SIGNALS_BUCKET}..."
 gcloud storage buckets add-iam-policy-binding "gs://${GCS_SIGNALS_BUCKET}" \
@@ -65,14 +78,27 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --condition=None \
   --quiet >/dev/null
 
-echo "==> Step 7: Creating BigQuery Object Table over gs://${GCS_SIGNALS_BUCKET}/policies/pdf/*..."
-sed \
-  -e "s/{{PROJECT_ID}}/${PROJECT_ID}/g" \
-  -e "s/{{BQ_DATASET}}/${BQ_DATASET}/g" \
-  -e "s/{{BQ_LOCATION}}/${BQ_LOCATION}/g" \
-  -e "s/{{BQ_CONNECTION_ID}}/${BQ_CONNECTION_ID}/g" \
-  -e "s/{{GCS_SIGNALS_BUCKET}}/${GCS_SIGNALS_BUCKET}/g" \
-  sql/01_unstructured_object_table.sql | bq --project_id="${PROJECT_ID}" query --use_legacy_sql=false
+echo "==> Step 7: Creating BigQuery Object Table over gs://${GCS_SIGNALS_BUCKET}/policies/*..."
+bq --project_id="${PROJECT_ID}" mk --dataset --location="${BQ_LOCATION}" "${BQ_DATASET}" 2>/dev/null || true
+
+if [[ -f "sql/01_unstructured_object_table.sql" ]]; then
+  sed \
+    -e "s/{{PROJECT_ID}}/${PROJECT_ID}/g" \
+    -e "s/{{BQ_DATASET}}/${BQ_DATASET}/g" \
+    -e "s/{{BQ_LOCATION}}/${BQ_LOCATION}/g" \
+    -e "s/{{BQ_CONNECTION_ID}}/${BQ_CONNECTION_ID}/g" \
+    -e "s/{{GCS_SIGNALS_BUCKET}}/${GCS_SIGNALS_BUCKET}/g" \
+    sql/01_unstructured_object_table.sql | bq --project_id="${PROJECT_ID}" query --use_legacy_sql=false
+else
+  bq --project_id="${PROJECT_ID}" query --use_legacy_sql=false <<SQL
+CREATE OR REPLACE EXTERNAL TABLE \`${PROJECT_ID}.${BQ_DATASET}.obj_policy_documents\`
+WITH CONNECTION \`${PROJECT_ID}.${BQ_LOCATION}.${BQ_CONNECTION_ID}\`
+OPTIONS (
+  object_metadata = 'SIMPLE',
+  uris = ['gs://${GCS_SIGNALS_BUCKET}/policies/*']
+);
+SQL
+fi
 
 echo "==> Unstructured Knowledge Signals & BigQuery Object Table ready!"
 gcloud storage ls -r "gs://${GCS_SIGNALS_BUCKET}/"
