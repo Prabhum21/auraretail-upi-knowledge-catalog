@@ -1,0 +1,39 @@
+{
+  "rules": [
+    {
+      "name": "upi-txn-id-unique",
+      "description": "Every upi_txn_id must be unique.",
+      "column": "upi_txn_id",
+      "dimension": "UNIQUENESS",
+      "uniquenessExpectation": {}
+    },
+    {
+      "name": "upi-customer-id-non-null",
+      "description": "Every UPI transaction must link to a customer_id.",
+      "column": "customer_id",
+      "dimension": "COMPLETENESS",
+      "nonNullExpectation": {}
+    },
+    {
+      "name": "upi-status-valid-set",
+      "description": "Status must be a valid UPI settlement state.",
+      "column": "upi_status",
+      "dimension": "VALIDITY",
+      "setExpectation": {
+        "values": ["SUCCESS", "FAILED_DEBIT", "REVERSED", "PENDING"]
+      }
+    },
+    {
+      "name": "upi-amount-positive-check",
+      "description": "Flags negative POS reversal glitches.",
+      "column": "amount_inr",
+      "dimension": "VALIDITY",
+      "rangeExpectation": {
+        "minValue": "1",
+        "maxValue": "100000"
+      },
+      "threshold": 0.99
+    }
+  ],
+  "samplingPercent": 100.0
+}

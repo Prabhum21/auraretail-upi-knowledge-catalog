@@ -1,0 +1,39 @@
+{
+  "rules": [
+    {
+      "column": "order_id",
+      "dimension": "UNIQUENESS",
+      "uniquenessExpectation": {},
+      "name": "order-id-unique",
+      "description": "Every order_id in auraretail_ds.orders must be unique."
+    },
+    {
+      "column": "customer_id",
+      "dimension": "COMPLETENESS",
+      "nonNullExpectation": {},
+      "name": "customer-id-non-null",
+      "description": "Every order must map to a valid customer_id."
+    },
+    {
+      "column": "rev_adj_flg",
+      "dimension": "VALIDITY",
+      "setExpectation": {
+        "values": ["Y", "N"]
+      },
+      "name": "rev-adj-flg-valid-set",
+      "description": "rev_adj_flg must strictly be Y (adjusted/returned) or N (clean sale)."
+    },
+    {
+      "column": "net_amount_usd",
+      "dimension": "VALIDITY",
+      "rangeExpectation": {
+        "minValue": "0.01",
+        "maxValue": "50000"
+      },
+      "threshold": 0.99,
+      "name": "net-amount-positive-check",
+      "description": "Flags legacy negative POS reversal glitches (~0.3% expected in raw table)."
+    }
+  ],
+  "samplingPercent": 100.0
+}
